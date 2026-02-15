@@ -44,13 +44,17 @@
 #include "clang/Tooling/Refactoring/AtomicChange.h"
 #include "clang/Tooling/Tooling.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Signals.h"
+
+#include "llvm/Support/raw_os_ostream.h"
 
 using namespace clang;
 using namespace clang::ast_matchers;
 using namespace clang::tooling;
 using namespace llvm;
+using namespace llvm::json;
 
 namespace {
 class ToolTemplateCallback : public MatchFinder::MatchCallback {
@@ -66,16 +70,17 @@ public:
     assert(D);
     // Use AtomicChange to get a key.
     if (D->getBeginLoc().isValid()) {
-      AtomicChange Change(*Result.SourceManager, D->getBeginLoc());
-      Context.reportResult(Change.getKey(), D->getQualifiedNameAsString());
+      auto uuid = D->getAttr<clang::UuidAttr>();
+      Context.reportResult(uuid->getGuid().str(),
+                           D->getQualifiedNameAsString());
     }
   }
 
   void onStartOfTranslationUnit() override {
-    Context.reportResult("START", "Start of TU.");
+    // Context.reportResult("START", "Start of TU.");
   }
   void onEndOfTranslationUnit() override {
-    Context.reportResult("END", "End of TU.");
+    // Context.reportResult("END", "End of TU.");
   }
 
 private:
@@ -86,6 +91,13 @@ private:
 // Set up the command line options
 static cl::extrahelp CommonHelp(CommonOptionsParser::HelpMessage);
 static cl::OptionCategory ToolTemplateCategory("tool-template options");
+
+/*
+
+    Run with: .\tool-template.exe --extra-arg-before="-xc++" "C:\Program Files
+   (x86)\Windows Kits\10\Include\10.0.22000.0\um\Audioclient.h"
+
+*/
 
 int main(int argc, const char **argv) {
   llvm::sys::PrintStackTraceOnErrorSignal(argv[0]);
@@ -106,16 +118,30 @@ int main(int argc, const char **argv) {
   // want to match against. You are not limited to just one matcher!
   //
   // This is a sample matcher:
-  Finder.addMatcher(
-      namedDecl(cxxRecordDecl(), isExpansionInMainFile()).bind("decl"),
-      &Callback);
+  Finder.addMatcher(namedDecl(cxxRecordDecl(hasAttr(clang::attr::Uuid)),
+                              isExpansionInMainFile())
+                        .bind("decl"),
+                    &Callback);
 
   auto Err = Executor->get()->execute(newFrontendActionFactory(&Finder));
   if (Err) {
     llvm::errs() << llvm::toString(std::move(Err)) << "\n";
   }
-  Executor->get()->getToolResults()->forEachResult(
-      [](llvm::StringRef key, llvm::StringRef value) {
-        llvm::errs() << "----" << key.str() << "\n" << value.str() << "\n";
-      });
+  
+  
+    llvm::json::OStream JOS(outs());
+
+    auto results = Executor->get()->getToolResults()->AllKVResults();
+
+  JOS.object([&]() {
+    JOS.attributeArray("items", [&]() {
+      for (const auto &result : results) {
+        JOS.array([&]() {
+          JOS.value(result.first);
+          JOS.value(result.second);
+        });
+      }
+    });
+  });
+
 }
